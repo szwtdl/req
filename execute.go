@@ -1,13 +1,29 @@
 package client
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 )
+
+// maxLogBodySize 限制日志中记录的正文长度，避免下载类接口把整个文件写入日志。
+const maxLogBodySize = 4096
+
+// logBody 截断正文用于日志输出；超出上限时附上总字节数。
+func logBody(data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	if len(data) > maxLogBodySize {
+		return string(data[:maxLogBodySize]) + fmt.Sprintf("...(total %d bytes)", len(data))
+	}
+	return string(data)
+}
 
 // RequestOptions 是单次请求配置；调用期间不要修改 Headers。
 // Session 为空时不自动携带或保存 Cookie。NoRedirect 禁止自动跟随跳转。
@@ -38,6 +54,15 @@ func (h *HttpClient) Do(ctx context.Context, method, rawURL string, body io.Read
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return nil, fmt.Errorf("request requires an absolute HTTP(S) URL without credentials")
 	}
+	// 开启日志时先读出请求体：既用于日志，也保证请求体可被重复读取。
+	var requestBody []byte
+	if body != nil && h.IsLoggerEnabled() {
+		requestBody, err = io.ReadAll(body)
+		if err != nil {
+			return nil, fmt.Errorf("read request body: %w", err)
+		}
+		body = io.NopCloser(bytes.NewReader(requestBody))
+	}
 	request, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
@@ -61,6 +86,13 @@ func (h *HttpClient) Do(ctx context.Context, method, rawURL string, body io.Read
 	if options.NoRedirect {
 		c.CheckRedirect = func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }
 	}
+	h.LogInfo("请求准备发送",
+		"method", method,
+		"url", rawURL,
+		"headers", request.Header,
+		"body", logBody(requestBody),
+	)
+	start := time.Now()
 	if h.semaphore != nil {
 		select {
 		case h.semaphore <- struct{}{}:
@@ -74,6 +106,12 @@ func (h *HttpClient) Do(ctx context.Context, method, rawURL string, body io.Read
 	}
 	response, err := c.Do(request)
 	if err != nil {
+		h.LogInfo("请求失败",
+			"error", err,
+			"method", method,
+			"url", rawURL,
+			"duration", time.Since(start).String(),
+		)
 		return nil, fmt.Errorf("execute request: %w", err)
 	}
 	defer response.Body.Close()
@@ -81,6 +119,7 @@ func (h *HttpClient) Do(ctx context.Context, method, rawURL string, body io.Read
 	if response.Header.Get("Content-Encoding") == "gzip" && method != http.MethodHead {
 		decoded, err := gzip.NewReader(response.Body)
 		if err != nil {
+			h.LogInfo("解压 gzip 失败", "error", err, "url", rawURL)
 			return nil, fmt.Errorf("decode response: %w", err)
 		}
 		defer decoded.Close()
@@ -89,7 +128,18 @@ func (h *HttpClient) Do(ctx context.Context, method, rawURL string, body io.Read
 	data, err := io.ReadAll(reader)
 	result := &Response{StatusCode: response.StatusCode, Header: response.Header.Clone(), Body: data}
 	if err != nil {
+		h.LogInfo("读取响应失败", "error", err, "method", method, "url", rawURL)
 		return result, fmt.Errorf("read response: %w", err)
 	}
+	h.LogInfo("请求完成",
+		"status", response.StatusCode,
+		"method", method,
+		"url", rawURL,
+		"request_headers", request.Header,
+		"request_body", logBody(requestBody),
+		"response_headers", response.Header,
+		"response_body", logBody(data),
+		"duration", time.Since(start).String(),
+	)
 	return result, nil
 }
