@@ -1,6 +1,6 @@
 # req
 
-Go HTTP 请求库，支持高并发、多域名、Cookie/Session 管理、代理、TLS 指纹伪装（JA3）等特性。
+Go HTTP / WebSocket 请求库，支持高并发、多域名、Cookie/Session 管理、代理、TLS 指纹伪装（JA3）等特性。
 
 ---
 
@@ -17,6 +17,7 @@ go get -u github.com/szwtdl/req
 - [快速开始](#快速开始)
 - [创建客户端](#创建客户端)
 - [请求方法](#请求方法)
+- [响应检查与业务错误](#响应检查与业务错误)
   - GET / POST / PUT / DELETE / PATCH / HEAD / OPTIONS
 - [Header 管理](#header-管理)
 - [Cookie 管理](#cookie-管理)
@@ -26,6 +27,7 @@ go get -u github.com/szwtdl/req
 - [高并发 & 连接池配置](#高并发--连接池配置)
 - [并发限速（Semaphore）](#并发限速semaphore)
 - [超时配置](#超时配置)
+- [WebSocket](#websocket)
 - [文件上传 & 下载](#文件上传--下载)
 - [日志配置](#日志配置)
 
@@ -246,6 +248,106 @@ fmt.Println("Allow:                          ", headers.Get("Allow"))
 fmt.Println("Access-Control-Allow-Methods:   ", headers.Get("Access-Control-Allow-Methods"))
 fmt.Println("Access-Control-Allow-Headers:   ", headers.Get("Access-Control-Allow-Headers"))
 ```
+
+---
+
+## 响应检查与业务错误
+
+`Do` 默认保留原有行为：HTTP 4xx/5xx、HTTP 200 中的业务失败均返回原始响应，
+由调用方判断。需要统一检查时，通过 `SetResponseChecker` 配置默认规则，
+或通过 `RequestOptions.ResponseChecker` 为单次请求指定规则。
+
+检查器在正文完整读取后执行一次，不自动重试、刷新凭证或清空 Cookie。
+检查失败时同时返回完整 `*Response` 和包装后的 `error`，真实 HTTP 状态不变。
+网络、解压和正文读取失败时不会调用检查器；正文读取失败可能返回部分响应。
+自动跟随跳转时只检查最终响应；`NoRedirect: true` 时检查当前响应。
+
+### 只检查 HTTP 状态
+
+```go
+c.SetResponseChecker(client.CheckHTTPStatus) // 仅接受 2xx
+resp, err := c.Do(ctx, http.MethodGet, targetURL, nil, client.RequestOptions{})
+if err != nil {
+    var statusErr *client.HTTPStatusError
+    if errors.As(err, &statusErr) {
+        fmt.Println("HTTP 状态:", statusErr.StatusCode)
+        // resp.Header / resp.Body 仍可用于进一步处理。
+    }
+    return err
+}
+_ = resp
+```
+
+### HTTP 200 中的认证失效
+
+以下检查器供返回 JSON 的税局接口使用，识别数字或字符串形式的 `2019`。
+库本身不内置税局规则，也不会将 HTTP 401 自动标记为业务会话失效。
+其他业务码应按接口协议补充判断。
+
+```go
+func checkTaxResponse(resp *client.Response) error {
+    if err := client.CheckHTTPStatus(resp); err != nil {
+        return err
+    }
+    var payload struct {
+        Code json.Number `json:"code"`
+        Msg  string      `json:"msg"`
+    }
+    if err := json.Unmarshal(resp.Body, &payload); err != nil {
+        return fmt.Errorf("decode business response: %w", err)
+    }
+    if payload.Code.String() == "2019" {
+        return &client.BusinessError{
+            Code:    payload.Code.String(),
+            Message: payload.Msg,
+            Cause:   client.ErrSessionExpired,
+        }
+    }
+    return nil
+}
+```
+
+```go
+c.SetResponseChecker(checkTaxResponse)
+resp, err := c.Do(ctx, http.MethodGet, targetURL, nil, client.RequestOptions{})
+if err != nil {
+    if errors.Is(err, client.ErrSessionExpired) {
+        // 通知业务层重新登录；不要自动重放原请求。
+    }
+    var businessErr *client.BusinessError
+    if errors.As(err, &businessErr) {
+        fmt.Println("业务码:", businessErr.Code)
+    }
+    // 检查失败时 resp 仍非 nil；传输错误时需先判断是否为 nil。
+    return err
+}
+_ = resp
+```
+
+以上片段放在返回 `error` 的函数中，按需导入 `context`、`encoding/json`、`errors`、
+`fmt`、`net/http` 及 `client "github.com/szwtdl/req"`。
+`BusinessError.Message` 是远端原始消息，记录前需自行脱敏。
+
+### 单次请求覆盖或禁用
+
+```go
+// 单次检查器覆盖客户端配置；需要多项检查时在函数中依次调用。
+resp, err := c.Do(ctx, http.MethodGet, targetURL, nil, client.RequestOptions{
+    ResponseChecker: client.CheckHTTPStatus,
+})
+
+// 下载、HTML 页面或手动处理重定向时，可以跳过检查。
+resp, err = c.Do(ctx, http.MethodGet, targetURL, nil, client.RequestOptions{
+    NoRedirect:        true,
+    SkipResponseCheck: true,
+})
+```
+
+- `SkipResponseCheck` 优先级最高；单次检查器为 nil 时使用客户端默认配置。
+- `SetResponseChecker(nil)` 清除默认配置；检查器配置受锁保护，每次请求开始时取快照。
+- 检查器须支持并发调用，不得修改响应；闭包中的共享业务状态由调用方同步。
+- `NewOperation` 继承创建时的默认检查器，之后父客户端和操作客户端的配置独立。
+- 旧 `DoGet` / `DoPost`、文件及 WebSocket 方法不执行此检查器。
 
 ---
 
@@ -540,6 +642,68 @@ fmt.Println("current timeout:", d)
 
 ---
 
+## WebSocket
+
+`DialWebSocket` 接受完整 `ws://` 或 `wss://` URL，复用客户端的 Transport、代理和 TLS 配置。
+使用 `WebSocketOptions.Session` 可复用 HTTP 登录后的 Cookie；未指定 Session 时不自动使用客户端默认 Cookie。
+
+```go
+c := client.NewHttpClient("https://api.example.com", 15*time.Second)
+defer c.Close()
+
+session := client.NewSession()
+// HTTP 登录时也传入同一个 session，登录响应的 Cookie 可用于 WebSocket 握手。
+session.SetHeader("Authorization", "Bearer your-token")
+
+conn, response, err := c.DialWebSocket(context.Background(),
+    "wss://api.example.com/events", client.WebSocketOptions{
+        Session:          session,
+        HandshakeTimeout: 10 * time.Second,
+        MaxMessageSize:   1 << 20,
+        Headers: http.Header{
+            "Origin": {"https://app.example.com"},
+        },
+        // Subprotocols: []string{"your-protocol"},
+    })
+if err != nil {
+    if response != nil {
+        fmt.Println("握手状态:", response.StatusCode)
+    }
+    return err
+}
+defer conn.CloseNow() // 确保异常退出时也释放连接
+
+ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+defer cancel()
+if err := conn.Write(ctx, client.WebSocketMessageText, []byte(`{"action":"subscribe"}`)); err != nil {
+    return err
+}
+messageType, data, err := conn.Read(ctx)
+if err != nil {
+    return err
+}
+fmt.Println(messageType, string(data))
+return conn.Close(client.WebSocketStatusNormalClosure, "")
+```
+
+以上代码放在返回 `error` 的函数中，需导入 `context`、`fmt`、`net/http` 和 `time`。
+
+- Header 优先级：公共默认值 < Session < 当前连接；空值列表删除同名项。
+- 协议握手 Header 由库生成；子协议通过 `Subprotocols` 配置，不支持 Host 覆盖。
+- `HandshakeTimeout` 包含并发排队，默认使用客户端超时；握手结束后不会限制连接寿命。
+- `Read` / `Write` / `Ping` 各自使用 Context；读写超时或取消会关闭连接，应重新建立连接。
+- 同一连接使用一个读取循环，可以并发写入。读取循环同时处理 Ping/Pong 和关闭帧。
+- `Ping(ctx)` 需要同时运行读取循环；只发送消息时可调用 `CloseRead(ctx)`，之后不能再读取业务消息。
+- 默认单条接收消息上限为 1 MiB，可通过 `MaxMessageSize` 配置正数；该上限不限制发送消息。
+- 压缩默认关闭，可设置 `EnableCompression: true`，实际是否启用取决于服务端协商。
+- 不自动重试、重连、重发消息或跟随重定向；握手响应 Body 无需调用方关闭。
+- `HttpClient.Close()` 仅关闭 HTTP 空闲连接；WebSocket 必须由调用方调用 `Close` 或 `CloseNow`。
+- 握手共享 `MaxConcurrency` 限制，在线长连接数量需由业务单独控制。
+- TLS 指纹沿用现有 Transport；HTTP 代理 CONNECT 后的 TLS 握手不会使用当前自定义 `DialTLSContext`，因此该组合不保证 JA3 指纹生效。
+- WebSocket 接口不记录认证 Header、URL 或消息正文。
+
+---
+
 ## 文件上传 & 下载
 
 ### 上传文件（multipart/form-data）
@@ -698,7 +862,7 @@ if response.StatusCode < 200 || response.StatusCode >= 300 {
 // 使用 response.Body 和 response.Header 处理业务结果。
 ```
 
-- `Do` 不自动重试，不记录请求/响应正文和认证头；非 2xx 返回状态码，由调用方判断。
+- `Do` 不自动重试；默认非 2xx 返回原始响应，由调用方判断，也可配置响应检查器。
 - 未指定 Session 时不自动携带或保存 Cookie；各 Session 共享底层 Transport。
 - Header 优先级：公共默认值 < Session < 当前请求；传入空 Header 值列表可删除默认项。
 - Context 覆盖并发排队及网络请求；`NoRedirect` 可禁止自动跟随重定向。

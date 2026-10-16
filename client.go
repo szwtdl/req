@@ -13,15 +13,16 @@ import (
 
 // HttpClient 封装了 http.Client，提供连接池、代理、JA3 指纹、并发限制等功能。
 type HttpClient struct {
-	client    *http.Client
-	transport *http.Transport
-	jar       http.CookieJar
-	session   *Session // 显式业务会话；初始化后不更换指针
-	logger    *zap.SugaredLogger
-	domain    string
-	headers   map[string]string
-	mu        sync.RWMutex  // 保护 headers、domain 和 logger
-	semaphore chan struct{} // 并发限速，nil 表示不限
+	client          *http.Client
+	transport       *http.Transport
+	jar             http.CookieJar
+	session         *Session // 显式业务会话；初始化后不更换指针
+	logger          *zap.SugaredLogger
+	responseChecker ResponseChecker
+	domain          string
+	headers         map[string]string
+	mu              sync.RWMutex  // 保护 headers、domain、logger 和 responseChecker
+	semaphore       chan struct{} // 并发限速，nil 表示不限
 }
 
 // NewHttpClient 使用默认传输配置创建 HttpClient。

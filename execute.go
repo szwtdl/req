@@ -11,17 +11,8 @@ import (
 	"time"
 )
 
-// maxLogBodySize 限制日志中记录的正文长度，避免下载类接口把整个文件写入日志。
-const maxLogBodySize = 4096
-
-// logBody 截断正文用于日志输出；超出上限时附上总字节数。
+// logBody 返回完整请求或响应正文，用于开启 HTTP 调试日志后的报文排查。
 func logBody(data []byte) string {
-	if len(data) == 0 {
-		return ""
-	}
-	if len(data) > maxLogBodySize {
-		return string(data[:maxLogBodySize]) + fmt.Sprintf("...(total %d bytes)", len(data))
-	}
 	return string(data)
 }
 
@@ -31,9 +22,13 @@ type RequestOptions struct {
 	Headers    http.Header
 	Session    *Session
 	NoRedirect bool
+	// ResponseChecker 非 nil 时覆盖客户端默认检查器。
+	ResponseChecker ResponseChecker
+	// SkipResponseCheck 跳过所有响应检查，优先于 ResponseChecker。
+	SkipResponseCheck bool
 }
 
-// Response 保留 HTTP 状态、响应头和响应体；非 2xx 状态由调用方判断。
+// Response 保留真实 HTTP 状态、响应头和响应体，业务检查不会改写状态码。
 type Response struct {
 	StatusCode int
 	Header     http.Header
@@ -43,9 +38,20 @@ type Response struct {
 // Do 使用完整 HTTP(S) URL 执行请求，不修改默认域名、Header 或 Cookie。
 // 不自动重试，避免重复提交；ctx 覆盖排队、连接及响应读取阶段。
 // Transport、代理、JA3 和默认超时必须在并发请求开始前配置完成。
+// 默认不检查 HTTP/业务状态；配置检查器后，检查失败同时返回完整 Response 和 error。
+// 网络/解码/读取失败时不运行检查器；读取失败可能返回包含部分正文的 Response。
 func (h *HttpClient) Do(ctx context.Context, method, rawURL string, body io.Reader, options RequestOptions) (*Response, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("request context is required")
+	}
+	h.mu.RLock()
+	checker := h.responseChecker
+	h.mu.RUnlock()
+	if options.ResponseChecker != nil {
+		checker = options.ResponseChecker
+	}
+	if options.SkipResponseCheck {
+		checker = nil
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -141,5 +147,10 @@ func (h *HttpClient) Do(ctx context.Context, method, rawURL string, body io.Read
 		"response_body", logBody(data),
 		"duration", time.Since(start).String(),
 	)
+	if checker != nil {
+		if err := checker(result); err != nil {
+			return result, fmt.Errorf("check response: %w", err)
+		}
+	}
 	return result, nil
 }

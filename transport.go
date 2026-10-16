@@ -107,7 +107,7 @@ func (h *HttpClient) EnableJA3(profile string) error {
 				break
 			}
 		}
-		if err := uConn.Handshake(); err != nil {
+		if err := uConn.HandshakeContext(ctx); err != nil {
 			rawConn.Close()
 			h.LogInfo("TLS handshake failed", "error", err)
 			return nil, err

@@ -83,21 +83,11 @@ func TestDoSilentWithoutLogger(t *testing.T) {
 	}
 }
 
-// TestLogBodyTruncates 校验超长正文会被截断并标注总长度。
-func TestLogBodyTruncates(t *testing.T) {
-	if got := logBody(nil); got != "" {
-		t.Errorf("logBody(nil) = %q, want empty", got)
-	}
-	short := []byte("short")
-	if got := logBody(short); got != "short" {
-		t.Errorf("logBody(short) = %q, want %q", got, "short")
-	}
-	long := bytes.Repeat([]byte("a"), maxLogBodySize+10)
-	got := logBody(long)
-	if len(got) <= maxLogBodySize {
-		t.Errorf("long body should be longer than %d, got %d", maxLogBodySize, len(got))
-	}
-	if !strings.Contains(got, "total 4106 bytes") {
-		t.Errorf("long body should mention total size, got tail: %q", got[len(got)-32:])
+// TestLogBodyComplete 校验日志正文完整保留，包括超过原 4096 字节限制的内容。
+func TestLogBodyComplete(t *testing.T) {
+	for _, body := range [][]byte{nil, []byte("short"), bytes.Repeat([]byte("a"), 4096+10)} {
+		if got := logBody(body); got != string(body) {
+			t.Errorf("logBody should preserve the complete body: got %d bytes, want %d", len(got), len(body))
+		}
 	}
 }
