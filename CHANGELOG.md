@@ -1,5 +1,14 @@
 # 更新日志
 
+## [Unreleased] 2026-11-14
+
+- `RequestOptions` 新增 `MaxResponseBytes` 与 `MaxEncodedResponseBytes`，分别限制解压后和解压前正文；零值维持原有不限制行为，负值在发送前返回错误。
+- 正文在读取过程中限流，最多额外探测一个字节；支持 gzip，声明的编码正文长度超限时提前拒绝。超限保留状态和响应头，正文置空，不运行响应检查器。
+- 新增 `ErrResponseTooLarge` / `ResponseTooLargeError`，可用 errors.Is / errors.As 判断超限阶段和上限。
+- 新增请求级 `DisableLogging`，即使客户端配置了 Logger，也可禁止本次请求的原始 Header、URL 和正文日志，不影响其他并发请求。
+- 已取消的 context 在请求体缓冲之前退出；响应读取与解压过程检查 context。现有 Do 签名、默认日志与未配置上限时的行为保持兼容。
+- 本次未新增测试代码；验收使用 go build、go vet 和仓库已有测试。
+
 ## [Unreleased] 2026-08-29
 
 ### 新增 API
