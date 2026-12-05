@@ -112,6 +112,14 @@ func (h *HttpClient) SetLogger(logger *zap.SugaredLogger) {
 	h.logger = logger
 }
 
+// GetLogger 返回日志记录器的线程安全快照，供独立子客户端继承；未启用日志时返回 nil。
+// 返回的 Logger 可并发使用，调用方不得关闭其底层输出资源。
+func (h *HttpClient) GetLogger() *zap.SugaredLogger {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.logger
+}
+
 // IsLoggerEnabled 返回是否已设置日志记录器。
 func (h *HttpClient) IsLoggerEnabled() bool {
 	h.mu.RLock()
