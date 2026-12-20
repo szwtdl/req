@@ -16,11 +16,13 @@ func (h *HttpClient) NewOperation(domain string, session *Session) *HttpClient {
 	}
 	logger := h.logger
 	checker := h.responseChecker
+	wrapper := h.transportWrapper
 	h.mu.RUnlock()
 	jar := session.getJar()
 	return &HttpClient{
-		client:    &http.Client{Transport: h.transport, Timeout: h.client.Timeout, Jar: jar},
-		transport: h.transport, jar: jar, session: session, domain: domain, headers: headers,
+		transportWrapper: wrapper,
+		client:           &http.Client{Transport: h.transport, Timeout: h.client.Timeout, Jar: jar},
+		transport:        h.transport, jar: jar, session: session, domain: domain, headers: headers,
 		logger: logger, semaphore: h.semaphore, responseChecker: checker,
 	}
 }

@@ -92,7 +92,7 @@ func (h *HttpClient) Do(ctx context.Context, method, rawURL string, body io.Read
 	for name, value := range h.GetHeader() {
 		request.Header.Set(name, value)
 	}
-	c := &http.Client{Transport: h.transport, Timeout: h.client.Timeout}
+	c := &http.Client{Transport: h.roundTripper(), Timeout: h.client.Timeout}
 	if options.Session != nil {
 		for name, value := range options.Session.getHeaders() {
 			request.Header.Set(name, value)

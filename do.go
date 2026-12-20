@@ -20,7 +20,7 @@ func (h *HttpClient) doRequest(req *http.Request) ([]byte, error) {
 // clientWithSession 使用 Session 的 jar 创建一个临时 http.Client（共享 transport）。
 func (h *HttpClient) clientWithSession(s *Session) *http.Client {
 	return &http.Client{
-		Transport: h.transport,
+		Transport: h.roundTripper(),
 		Timeout:   h.client.Timeout,
 		Jar:       s.getJar(),
 	}

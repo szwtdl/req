@@ -13,16 +13,17 @@ import (
 
 // HttpClient 封装了 http.Client，提供连接池、代理、JA3 指纹、并发限制等功能。
 type HttpClient struct {
-	client          *http.Client
-	transport       *http.Transport
-	jar             http.CookieJar
-	session         *Session // 显式业务会话；初始化后不更换指针
-	logger          *zap.SugaredLogger
-	responseChecker ResponseChecker
-	domain          string
-	headers         map[string]string
-	mu              sync.RWMutex  // 保护 headers、domain、logger 和 responseChecker
-	semaphore       chan struct{} // 并发限速，nil 表示不限
+	transportWrapper func(http.RoundTripper) http.RoundTripper
+	client           *http.Client
+	transport        *http.Transport
+	jar              http.CookieJar
+	session          *Session // 显式业务会话；初始化后不更换指针
+	logger           *zap.SugaredLogger
+	responseChecker  ResponseChecker
+	domain           string
+	headers          map[string]string
+	mu               sync.RWMutex  // 保护 headers、domain、logger 和 responseChecker
+	semaphore        chan struct{} // 并发限速，nil 表示不限
 }
 
 // NewHttpClient 使用默认传输配置创建 HttpClient。
@@ -164,4 +165,26 @@ func (h *HttpClient) buildFullURL(path string) string {
 	h.mu.RUnlock()
 	path = strings.TrimLeft(path, "/")
 	return fmt.Sprintf("%s/%s", domain, path)
+}
+
+// SetTransportWrapper 在发送请求前设置当前客户端的传输装饰器，nil 表示关闭。
+// 子操作继承设置。装饰器必须并发安全，不能修改原传输配置或重放请求。
+func (h *HttpClient) SetTransportWrapper(wrap func(http.RoundTripper) http.RoundTripper) {
+	h.mu.Lock()
+	h.transportWrapper = wrap
+	h.mu.Unlock()
+}
+
+// TransportWrapper 返回装饰器快照，供独立连接池的子客户端继承。
+func (h *HttpClient) TransportWrapper() func(http.RoundTripper) http.RoundTripper {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.transportWrapper
+}
+
+func (h *HttpClient) roundTripper() http.RoundTripper {
+	if wrap := h.TransportWrapper(); wrap != nil {
+		return wrap(h.transport)
+	}
+	return h.transport
 }

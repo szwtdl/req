@@ -113,7 +113,7 @@ func (h *HttpClient) defaultJar() http.CookieJar {
 // defaultClient 使用默认会话快照执行旧接口，复用 Transport。
 func (h *HttpClient) defaultClient() *http.Client {
 	return &http.Client{
-		Transport:     h.transport,
+		Transport:     h.roundTripper(),
 		Timeout:       h.client.Timeout,
 		CheckRedirect: h.client.CheckRedirect,
 		Jar:           h.defaultJar(),

@@ -334,7 +334,7 @@ func (h *HttpClient) doGetRedirect(path string, s *Session) (string, error) {
 
 	// 构建不跟随重定向的 client
 	c := &http.Client{
-		Transport: h.transport,
+		Transport: h.roundTripper(),
 		Timeout:   h.client.Timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse // 阻止跟随重定向
